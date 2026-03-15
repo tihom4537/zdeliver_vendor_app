@@ -2,18 +2,14 @@ import 'package:flutter/material.dart';
 
 class OrderAcceptWidget extends StatefulWidget {
   final Map<String, dynamic> orderDetails;
-  final VoidCallback onAccept;
-  final VoidCallback onDecline;
-  final int secondsLeft;
-  final double progress;
+  final VoidCallback? onViewMap;
+  final VoidCallback? onStartDelivery;
 
   const OrderAcceptWidget({
     super.key,
     required this.orderDetails,
-    required this.onAccept,
-    required this.onDecline,
-    required this.secondsLeft,
-    required this.progress,
+    this.onViewMap,
+    this.onStartDelivery,
   });
 
   @override
@@ -24,12 +20,9 @@ class _OrderAcceptWidgetState extends State<OrderAcceptWidget>
     with TickerProviderStateMixin {
   late AnimationController _cardAnimationController;
   late Animation<Offset> _cardOffsetAnimation;
-  bool addressLoading = true;
 
-  late AnimationController _buttonAnimationController;
-  late Animation<double> _buttonColorAnimation;
-
-  String? savedAddress;
+  late AnimationController _pulseAnimationController;
+  late Animation<double> _pulseAnimation;
 
   @override
   void initState() {
@@ -51,33 +44,39 @@ class _OrderAcceptWidgetState extends State<OrderAcceptWidget>
       ),
     );
 
-    // Button color animation
-    _buttonAnimationController = AnimationController(
-      duration: const Duration(milliseconds: 47000),
+    // Pulse animation for the notification
+    _pulseAnimationController = AnimationController(
+      duration: const Duration(milliseconds: 1500),
       vsync: this,
     );
 
-    _buttonColorAnimation = Tween<double>(
-      begin: 0.0,
+    _pulseAnimation = Tween<double>(
+      begin: 0.8,
       end: 1.0,
-    ).animate(_buttonAnimationController);
+    ).animate(
+      CurvedAnimation(
+        parent: _pulseAnimationController,
+        curve: Curves.easeInOut,
+      ),
+    );
 
     // Start card animation as soon as widget is built
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _cardAnimationController.forward().then((_) {
-        // Start button animation after card animation completes
-        _buttonAnimationController.forward();
+        // Start pulse animation after card animation completes
+        _pulseAnimationController.repeat(reverse: true);
       });
     });
+
     print(
-      'OrderAcceptWidget initialized with order details: ${widget.orderDetails}',
+      'OrderAssignmentWidget initialized with order details: ${widget.orderDetails}',
     );
   }
 
   @override
   void dispose() {
     _cardAnimationController.dispose();
-    _buttonAnimationController.dispose();
+    _pulseAnimationController.dispose();
     super.dispose();
   }
 
@@ -85,6 +84,7 @@ class _OrderAcceptWidgetState extends State<OrderAcceptWidget>
   Widget build(BuildContext context) {
     // Ensure the widget is still mounted before accessing widget properties
     if (!mounted) return const SizedBox.shrink();
+
     return SlideTransition(
       position: _cardOffsetAnimation,
       child: Card(
@@ -103,146 +103,174 @@ class _OrderAcceptWidgetState extends State<OrderAcceptWidget>
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Location: ',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                  ),
-                  SizedBox(width: 25),
-                  Expanded(
-                    child: Text(
-                      widget.orderDetails['data']['address'] ??
-                          'Unknown location',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              SizedBox(height: 12),
-              Row(
-                children: [
-                  Text(
-                    'Order type: ',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                  ),
-                  SizedBox(width: 6),
-                  Text(
-                    widget.orderDetails['data']['cart_type'] ??
-                        'Unknown cart type',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-                  ),
-                ],
-              ),
-              SizedBox(height: 12),
-              Row(
-                children: [
-                  // Text(
-                  //   'Trip fare: ',
-                  //   style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                  // ),
-                  // SizedBox(width: 26),
-                  Text(
-                    widget.secondsLeft.toString() + ' seconds left',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-                  ),
-                ],
-              ),
-              SizedBox(height: 24),
-              // Animated button
+              // Order Assignment Header
               AnimatedBuilder(
-                animation: _buttonColorAnimation,
+                animation: _pulseAnimation,
                 builder: (context, child) {
-                  return ClipRect(
-                    child: InkWell(
-                      onTap: () => widget.onAccept(),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 2.0),
-                        child: Container(
-                          color: Colors.white,
-                          width: double.infinity,
-                          height: 50,
-                          child: Stack(
-                            children: [
-                              // Base button
-                              Container(
-                                width: double.infinity,
-                                height: 50,
-                                decoration: BoxDecoration(
-                                  color: Color(0xFF49C71F),
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              // Animated darker overlay
-                              Container(
-                                width:
-                                    MediaQuery.of(context).size.width *
-                                    _buttonColorAnimation.value,
-                                height: 50,
-                                decoration: BoxDecoration(
-                                  color: Color(0xFF328616),
-                                  borderRadius: BorderRadius.only(
-                                    topLeft: Radius.circular(12),
-                                    bottomLeft: Radius.circular(12),
-                                    topRight:
-                                        _buttonColorAnimation.value == 1.0
-                                            ? Radius.circular(12)
-                                            : Radius.zero,
-                                    bottomRight:
-                                        _buttonColorAnimation.value == 1.0
-                                            ? Radius.circular(12)
-                                            : Radius.zero,
-                                  ),
-                                ),
-                              ),
-                              // Button text
-                              Center(
-                                child: Text(
-                                  'Accept',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 19,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+                  return Transform.scale(
+                    scale: _pulseAnimation.value,
+                    child: Container(
+                      width: double.infinity,
+                      padding: EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                      decoration: BoxDecoration(
+                        color: Color(0xFF49C71F).withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: Color(0xFF49C71F),
+                          width: 1.5,
                         ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.assignment_outlined,
+                            color: Color(0xFF49C71F),
+                            size: 24,
+                          ),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Order Assigned!',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF49C71F),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   );
                 },
               ),
-              SizedBox(height: 2),
-              // Decline button
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2.0),
-                child: ElevatedButton(
-                  onPressed: widget.onDecline,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.black,
 
-                    elevation: 0,
-                    minimumSize: const Size(double.infinity, 50),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
+              SizedBox(height: 16),
+
+              // Assignment Message
+              Container(
+                width: double.infinity,
+                padding: EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.blue.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'You have been assigned an order!',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.blue.shade800,
+                      ),
                     ),
-                  ),
-                  child: const Text(
-                    'Decline',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 19,
-                      fontWeight: FontWeight.w600,
+                    SizedBox(height: 4),
+                    Text(
+                      'Please deliver it to the location displayed on the map.',
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: Colors.blue.shade700,
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
+
+              SizedBox(height: 16),
+
+              // Order Details
+              // Row(
+              //   crossAxisAlignment: CrossAxisAlignment.start,
+              //   children: [
+              //     Icon(
+              //       Icons.location_on_outlined,
+              //       color: Colors.red,
+              //       size: 20,
+              //     ),
+              //     SizedBox(width: 8),
+                  // Text(
+                  //   'Location: ',
+                  //   style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  // ),
+                  // SizedBox(width: 8),
+                  // Expanded(
+                  //   child: Text(
+                  //     widget.orderDetails['data']['address'] ??
+                  //         'Unknown location',
+                  //     style: TextStyle(
+                  //       fontSize: 16,
+                  //       fontWeight: FontWeight.w500,
+                  //     ),
+                  //   ),
+                  // ),
+              //   ],
+              // ),
+
+              SizedBox(height: 12),
+
+              // Row(
+              //   children: [
+              //     Icon(
+              //       Icons.shopping_cart_outlined,
+              //       color: Colors.orange,
+              //       size: 20,
+              //     ),
+              //     SizedBox(width: 8),
+                  // Text(
+                  //   'Order type: ',
+                  //   style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  // ),
+                  // SizedBox(width: 8),
+                  // Text(
+                  //   widget.orderDetails['data']['cart_type'] ??
+                  //       'Unknown cart type',
+                  //   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
+                  // ),
+              //   ],
+              // ),
+
+              SizedBox(height: 20),
+
+              // // Action Buttons
+              // Row(
+              //   children: [
+              //     Expanded(
+              //       child: ElevatedButton.icon(
+              //         onPressed: widget.onViewMap,
+              //         icon: Icon(Icons.map_outlined),
+              //         label: Text('View on Map'),
+              //         style: ElevatedButton.styleFrom(
+              //           backgroundColor: Colors.blue,
+              //           foregroundColor: Colors.white,
+              //           elevation: 2,
+              //           minimumSize: const Size(0, 45),
+              //           shape: RoundedRectangleBorder(
+              //             borderRadius: BorderRadius.circular(8),
+              //           ),
+              //         ),
+              //       ),
+              //     ),
+              //     SizedBox(width: 12),
+              //     Expanded(
+              //       child: ElevatedButton.icon(
+              //         onPressed: widget.onStartDelivery,
+              //         icon: Icon(Icons.delivery_dining),
+              //         label: Text('Start Delivery'),
+              //         style: ElevatedButton.styleFrom(
+              //           backgroundColor: Color(0xFF49C71F),
+              //           foregroundColor: Colors.white,
+              //           elevation: 2,
+              //           minimumSize: const Size(0, 45),
+              //           shape: RoundedRectangleBorder(
+              //             borderRadius: BorderRadius.circular(8),
+              //           ),
+              //         ),
+              //       ),
+              //     ),
+              //   ],
+              // ),
             ],
           ),
         ),

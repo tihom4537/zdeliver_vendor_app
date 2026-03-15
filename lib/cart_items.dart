@@ -31,7 +31,7 @@ class _GroceryCartPageState extends State<GroceryCartPage> {
 
     try {
       final response = await http.get(
-        Uri.parse('http://3.111.39.222/api/cart/vendor/1/items'),
+        Uri.parse('http://13.126.169.224/api/cart/vendor/1/items'),
       );
 
       if (response.statusCode == 200) {
@@ -109,97 +109,75 @@ class _GroceryCartPageState extends State<GroceryCartPage> {
             ),
             const SizedBox(height: 24),
 
-            // First Card - Customized Cart
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8.0),
-              child: Card(
-                color: Colors.white,
-                elevation: 2,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${cartType.isNotEmpty ? cartType.substring(0, 1).toUpperCase() + cartType.substring(1) : "Customized"} cart',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const Text(
-                        'Order Details',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w500,
-                          fontSize: 16,
-                          color: Colors.black54,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      const Row(
-                        children: [
-                          Text(
-                            'Location : ',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              'Kailash boys hostel, NIT hamirpur, himachal pradesh',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w500,
-                                fontSize: 16,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      InkWell(
-                        onTap: () {
-                          // Open Google Maps
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          decoration: BoxDecoration(
-                            border: Border.all(color: Colors.black),
-                            borderRadius: BorderRadius.circular(30),
-                          ),
-                          child: Row(
-                            children: [
-                              const SizedBox(width: 16),
-                              ClipRRect(
-                                child: Image.asset(
-                                  'assets/images/googleMap.png',
-                                  height: 32,
-                                  width: 32,
-                                ),
-                              ),
-                              const SizedBox(width: 16),
-                              const Text(
-                                'Open in Google maps',
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const Spacer(),
-                              const Icon(Icons.arrow_forward, color: Colors.black),
-                              const SizedBox(width: 16),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+            // // First Card - Customized Cart
+            // Padding(
+            //   padding: const EdgeInsets.symmetric(horizontal: 8.0),
+            //   child: Card(
+            //     color: Colors.white,
+            //     elevation: 2,
+            //     shape: RoundedRectangleBorder(
+            //       borderRadius: BorderRadius.circular(12),
+            //     ),
+            //     child: Padding(
+            //       padding: const EdgeInsets.all(16.0),
+            //       child: Column(
+            //         crossAxisAlignment: CrossAxisAlignment.start,
+            //         children: [
+            //           Text(
+            //             '${cartType.isNotEmpty ? cartType.substring(0, 1).toUpperCase() + cartType.substring(1) : "Customized"} cart',
+            //             style: TextStyle(
+            //               fontSize: 18,
+            //               fontWeight: FontWeight.bold,
+            //             ),
+            //           ),
+            //           const Text(
+            //             'Order Details',
+            //             style: TextStyle(
+            //               fontWeight: FontWeight.w500,
+            //               fontSize: 16,
+            //               color: Colors.black54,
+            //             ),
+            //           ),
+            //           const SizedBox(height: 16),
+            //           const Row(
+            //             children: [
+            //               Text(
+            //                 'Location : ',
+            //                 style: TextStyle(
+            //                   fontSize: 16,
+            //                   fontWeight: FontWeight.bold,
+            //                 ),
+            //               ),
+            //               Expanded(
+            //                 child: Text(
+            //                   'Kailash boys hostel, NIT hamirpur, himachal pradesh',
+            //                   style: TextStyle(
+            //                     fontWeight: FontWeight.w500,
+            //                     fontSize: 16,
+            //                   ),
+            //                 ),
+            //               ),
+            //             ],
+            //           ),
+            //           const SizedBox(height: 16),
+            //           InkWell(
+            //             onTap: () {
+            //               // Open Google Maps
+            //             },
+            //             child: Container(
+            //               padding: const EdgeInsets.symmetric(vertical: 12),
+            //               decoration: BoxDecoration(
+            //                 border: Border.all(color: Colors.black),
+            //                 borderRadius: BorderRadius.circular(30),
+            //               ),
+            //               // r
+            //             ),
+            //           ),
+            //         ],
+            //       ),
+            //     ),
+            //   ),
+            // ),
 
             const SizedBox(height: 20),
 
@@ -249,50 +227,50 @@ class _GroceryCartPageState extends State<GroceryCartPage> {
 
             const SizedBox(height: 24),
 
-            // Locate nearest Warehouse button
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12.0),
-              child: InkWell(
-                onTap: () {
-
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => NearestWarehousePage(
-                       // Or any specific index you want
-                      ),
-                    ),
-                  );
-                  // Locate nearest warehouse
-                },
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFDCC29),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.location_on, color: Colors.deepPurple, size: 30),
-                      const SizedBox(width: 8),
-                      const Text(
-                        'Locate nearest Warehouse',
-                        style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.deepPurple,
-                        ),
-                      ),
-                      const Spacer(),
-                      const Icon(Icons.chevron_right, color: Colors.deepPurple, size: 30),
-                      const SizedBox(width: 16),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+            // // Locate nearest Warehouse button
+            // Padding(
+            //   padding: const EdgeInsets.symmetric(horizontal: 12.0),
+            //   child: InkWell(
+            //     onTap: () {
+            //
+            //       Navigator.push(
+            //         context,
+            //         MaterialPageRoute(
+            //           builder: (context) => NearestWarehousePage(
+            //            // Or any specific index you want
+            //           ),
+            //         ),
+            //       );
+            //       // Locate nearest warehouse
+            //     },
+            //     child: Container(
+            //       width: double.infinity,
+            //       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+            //       decoration: BoxDecoration(
+            //         color: const Color(0xFFFDCC29),
+            //         borderRadius: BorderRadius.circular(8),
+            //       ),
+            //       child: Row(
+            //         mainAxisAlignment: MainAxisAlignment.center,
+            //         children: [
+            //           const Icon(Icons.location_on, color: Colors.deepPurple, size: 30),
+            //           const SizedBox(width: 8),
+            //           const Text(
+            //             'Locate nearest Warehouse',
+            //             style: TextStyle(
+            //               fontSize: 17,
+            //               fontWeight: FontWeight.bold,
+            //               color: Colors.deepPurple,
+            //             ),
+            //           ),
+            //           const Spacer(),
+            //           const Icon(Icons.chevron_right, color: Colors.deepPurple, size: 30),
+            //           const SizedBox(width: 16),
+            //         ],
+            //       ),
+            //     ),
+            //   ),
+            // ),
             const SizedBox(height: 24),
           ],
         ),

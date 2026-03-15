@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 import 'dart:math' as math;
+import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:mapbox_maps_flutter/mapbox_maps_flutter.dart' as mapbox;
 import 'package:flutter_dotenv/flutter_dotenv.dart';
@@ -10,11 +12,162 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:socket_io_client/socket_io_client.dart' as IO;
 
 // Initialize Mapbox access token early in your app
 Future<void> setupMapbox() async {
   String ACCESS_TOKEN = const String.fromEnvironment("ACCESS_TOKEN");
   mapbox.MapboxOptions.setAccessToken(ACCESS_TOKEN);
+}
+
+// WebSocket Service for Vendor
+class VendorWebSocketService extends ChangeNotifier {
+  IO.Socket? socket;
+
+
+
+  // Tracking data
+  Position? userLocation;
+  Position? vendorLocation;
+  String? currentBookingId;
+  bool isConnected = false;
+  bool isJoinedTracking = false;
+
+  // Callbacks
+  Function(Position)? onUserLocationReceived;
+  Function(String)? onStatusUpdate;
+
+  Future<void> connectToTracking({
+    required String bookingId,
+    required String vendorId,
+    required Position vendorPosition,
+  }) async {
+    try {
+      currentBookingId = bookingId;
+      vendorLocation = vendorPosition;
+
+      socket = IO.io(
+        'http://10.0.2.2:8000', // Replace with your server URL
+        IO.OptionBuilder()
+            .setTransports(['websocket', 'polling'])
+            .enableAutoConnect()
+            .setQuery({
+          'bookingId': bookingId,
+          'userId': vendorId,
+          'userType': 'vendor',
+        })
+            .build(),
+      );
+
+      _setupEventListeners();
+      socket!.connect();
+
+    } catch (e) {
+      print('Connection error: $e');
+      notifyListeners();
+    }
+  }
+
+  void _setupEventListeners() {
+    socket!.on('connect', (_) {
+      print('🚚 Vendor WebSocket connected');
+      isConnected = true;
+      _joinTrackingRoom();
+      notifyListeners();
+    });
+
+    socket!.on('connection_success', (data) {
+      print('✅ Vendor connection confirmed: $data');
+    });
+
+    socket!.on('joined_tracking', (data) {
+      print('✅ Vendor joined tracking: $data');
+      isJoinedTracking = true;
+      notifyListeners();
+    });
+
+    socket!.on('user_location_update', (data) {
+      _handleUserLocationUpdate(data);
+    });
+
+    socket!.on('disconnect', (_) {
+      print('❌ Vendor WebSocket disconnected');
+      isConnected = false;
+      isJoinedTracking = false;
+      notifyListeners();
+    });
+
+    socket!.on('tracking_error', (data) {
+      print('❌ Tracking error: $data');
+    });
+  }
+
+  void _joinTrackingRoom() {
+    if (currentBookingId != null) {
+      socket!.emit('join_tracking', {
+        'bookingId': currentBookingId,
+      });
+    }
+  }
+
+  void _handleUserLocationUpdate(dynamic data) {
+    try {
+      userLocation = Position(
+        latitude: data['latitude'].toDouble(),
+        longitude: data['longitude'].toDouble(),
+        timestamp: DateTime.now(),
+        accuracy: 0,
+        altitude: 0,
+        heading: 0,
+        speed: 0,
+        speedAccuracy: 0,
+        altitudeAccuracy: 0,
+        headingAccuracy: 0,
+      );
+
+      print('📍 Customer location update received: ${userLocation!.latitude}, ${userLocation!.longitude}');
+      onUserLocationReceived?.call(userLocation!);
+      notifyListeners();
+    } catch (e) {
+      print('Error parsing user location: $e');
+    }
+  }
+
+  void updateVendorLocation(Position newLocation) {
+    vendorLocation = newLocation;
+
+    if (socket != null && isConnected && isJoinedTracking) {
+      socket!.emit('vendor_location_update', {
+        'bookingId': currentBookingId,
+        'location': {
+          'latitude': newLocation.latitude,
+          'longitude': newLocation.longitude,
+        },
+        'heading': newLocation.heading,
+        'speed': newLocation.speed,
+      });
+      print('📤 Vendor location sent: ${newLocation.latitude}, ${newLocation.longitude}');
+    }
+  }
+
+  void disconnect() {
+    if (socket != null) {
+      socket!.emit('leave_tracking', {'bookingId': currentBookingId});
+      socket!.disconnect();
+      socket!.dispose();
+      socket = null;
+    }
+
+    isConnected = false;
+    isJoinedTracking = false;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    disconnect();
+    super.dispose();
+  }
 }
 
 class MapScreen extends StatefulWidget {
@@ -24,6 +177,12 @@ class MapScreen extends StatefulWidget {
   final Position? wareHousePosition;
   final Position? vendorPosition;
 
+  // Add order-related parameters
+  final String? bookingId;
+  final double? customerLatitude;
+  final double? customerLongitude;
+  final String? vendorId;
+
   const MapScreen({
     Key? key,
     this.containerHeight = double.infinity,
@@ -31,6 +190,10 @@ class MapScreen extends StatefulWidget {
     this.wareHouseId,
     this.wareHousePosition,
     this.vendorPosition,
+    this.bookingId,
+    this.customerLatitude,
+    this.customerLongitude,
+    this.vendorId,
   }) : super(key: key);
 
   @override
@@ -51,28 +214,289 @@ class _MapScreenState extends State<MapScreen> {
 
   // Number of carts to place at warehouse
   final int numberOfCarts = 4;
-
+  int _debugLocationOffset = 0;
   // Image data for markers
   Uint8List? locationIconData;
   Uint8List? cartIconData;
   Uint8List? warehouseIconData;
+  Uint8List? customerIconData;
 
   // Warehouse and user locations
   Position? userPosition;
   CoordinatePair? warehousePosition;
+
+  // Order tracking variables
+  VendorWebSocketService? _webSocketService;
+  Timer? _locationUpdateTimer;
+  Position? customerLocation;
+  String? currentBookingId;
+  mapbox.PointAnnotationManager? customerLocationManager;
+  bool isInDeliveryMode = false;
 
   @override
   void initState() {
     super.initState();
     _loadMarkerImages();
     _checkAndRequestLocationPermission();
+
+    // Check if we have order data from notification
+    _checkForOrderNotification();
+  }
+
+  void _checkForOrderNotification() {
+    // If we have booking data, we're in delivery mode
+    if (widget.bookingId != null &&
+        widget.customerLatitude != null &&
+        widget.customerLongitude != null) {
+      isInDeliveryMode = true;
+      currentBookingId = widget.bookingId;
+
+      // Create customer location from notification data
+      customerLocation = Position(
+        latitude: widget.customerLatitude!,
+        longitude: widget.customerLongitude!,
+        timestamp: DateTime.now(),
+        accuracy: 0,
+        altitude: 0,
+        heading: 0,
+        speed: 0,
+        speedAccuracy: 0,
+        altitudeAccuracy: 0,
+        headingAccuracy: 0,
+      );
+
+      print('📦 Order notification received - Booking ID: $currentBookingId');
+      print('👤 Customer location: ${customerLocation!.latitude}, ${customerLocation!.longitude}');
+    }
+  }
+
+  Future<void> _initializeOrderTracking() async {
+    if (!isInDeliveryMode || userPosition == null) return;
+
+    print('🚀 Initializing order tracking...');
+
+    // Initialize WebSocket
+    _webSocketService = VendorWebSocketService();
+
+    _webSocketService!.onUserLocationReceived = (location) {
+      _updateCustomerLocation(location);
+    };
+
+    // Connect to WebSocket
+    await _webSocketService!.connectToTracking(
+      bookingId: currentBookingId!,
+      vendorId: widget.vendorId ?? '1', // Get from your auth
+      vendorPosition: userPosition!,
+    );
+
+    // Start sending vendor location updates
+    _startLocationUpdates();
+
+    // Display customer on map
+    await _displayCustomerOnMap();
+  }
+
+  Future<void> _displayCustomerOnMap() async {
+    if (mapboxMap == null || customerLocation == null) return;
+
+    try {
+      print('📍 Displaying customer on map...');
+
+      // Create customer location manager if not exists
+      if (customerLocationManager == null) {
+        customerLocationManager =
+        await mapboxMap!.annotations.createPointAnnotationManager();
+      }
+
+      // Clear existing customer markers
+      await customerLocationManager!.deleteAll();
+
+      // Create customer marker
+      mapbox.PointAnnotationOptions customerOptions =
+      mapbox.PointAnnotationOptions(
+        geometry: mapbox.Point(
+          coordinates: mapbox.Position(
+            customerLocation!.longitude,
+            customerLocation!.latitude,
+          ),
+        ),
+        image: customerIconData ?? locationIconData!, // Use customer icon
+        iconSize: 1.2,
+      );
+
+      await customerLocationManager!.create(customerOptions);
+
+      // Draw route from vendor to customer
+      await _createRouteToCustomer();
+
+      print('✅ Customer displayed on map');
+
+    } catch (e) {
+      print('❌ Error displaying customer: $e');
+    }
+  }
+
+  Future<void> _createRouteToCustomer() async {
+    if (userPosition == null || customerLocation == null || routeLineManager == null) return;
+
+    try {
+      print('🛣️ Creating route to customer...');
+
+      // Clear existing routes
+      await routeLineManager!.deleteAll();
+
+      // Get route coordinates
+      List<List<double>> routeCoordinates = await _getDirections(
+        CoordinatePair(userPosition!.latitude, userPosition!.longitude),
+        CoordinatePair(customerLocation!.latitude, customerLocation!.longitude),
+      );
+
+      if (routeCoordinates.isNotEmpty) {
+        List<mapbox.Position> positions = routeCoordinates
+            .map((coord) => mapbox.Position(coord[0], coord[1]))
+            .toList();
+
+        mapbox.PolylineAnnotationOptions routeOptions =
+        mapbox.PolylineAnnotationOptions(
+          geometry: mapbox.LineString(coordinates: positions),
+          lineColor: 0xFF4CAF50, // Green for active delivery
+          lineWidth: 4.0,
+          lineOpacity: 0.8,
+        );
+
+        await routeLineManager!.create(routeOptions);
+        print('✅ Route created');
+      }
+
+      // Adjust camera to show both vendor and customer
+      await _adjustCameraForDelivery();
+
+    } catch (e) {
+      print('❌ Error creating route: $e');
+    }
+  }
+
+  Future<void> _adjustCameraForDelivery() async {
+    if (userPosition == null || customerLocation == null || mapboxMap == null) return;
+
+    double centerLat = (userPosition!.latitude + customerLocation!.latitude) / 2;
+    double centerLng = (userPosition!.longitude + customerLocation!.longitude) / 2;
+
+    double distance = _calculateDistanceInKm(
+      userPosition!.latitude,
+      userPosition!.longitude,
+      customerLocation!.latitude,
+      customerLocation!.longitude,
+    );
+
+    double zoom = 14.0;
+    if (distance < 1.0) zoom = 15.0;
+    else if (distance < 2.0) zoom = 14.5;
+    else if (distance < 3.0) zoom = 14.0;
+    else if (distance < 5.0) zoom = 13.5;
+    else zoom = 13.0;
+
+    await mapboxMap!.flyTo(
+      mapbox.CameraOptions(
+        center: mapbox.Point(
+          coordinates: mapbox.Position(centerLng, centerLat),
+        ),
+        zoom: zoom,
+        bearing: 0,
+        pitch: 45.0,
+      ),
+      mapbox.MapAnimationOptions(duration: 2000),
+    );
+  }
+
+  void _startLocationUpdates() {
+    print('📡 Starting location updates...');
+
+    _locationUpdateTimer = Timer.periodic(Duration(seconds: 10), (_) async { // Increased from 5 to 10
+      if (_webSocketService != null && _webSocketService!.isConnected) {
+        try {
+          // Use lower accuracy for better performance
+          Position currentPos = await Geolocator.getCurrentPosition(
+            desiredAccuracy: LocationAccuracy.medium, // Changed from high
+            timeLimit: Duration(seconds: 5),
+          );
+
+          // Batch updates
+          userPosition = currentPos;
+
+          // if (kDebugMode) {  // Only in debug mode
+          //   // Simulate movement by adding small offsets
+          //   _debugLocationOffset++;
+          //   double latOffset = (_debugLocationOffset * 30) % 0.30;
+          //   double lngOffset = (_debugLocationOffset * 20) % 0.30;
+          //
+          //   currentPos = Position(
+          //     latitude: currentPos.latitude + latOffset,
+          //     longitude: currentPos.longitude + lngOffset,
+          //     timestamp: currentPos.timestamp,
+          //     accuracy: currentPos.accuracy,
+          //     altitude: currentPos.altitude,
+          //     heading: currentPos.heading,
+          //     speed: 20.0, // Simulate some speed
+          //     speedAccuracy: currentPos.speedAccuracy,
+          //     altitudeAccuracy: currentPos.altitudeAccuracy,
+          //     headingAccuracy: currentPos.headingAccuracy,
+          //   );
+          //
+          //   print('🔧 Debug: Simulated position - ${currentPos.latitude}, ${currentPos.longitude}');
+          // }
+
+          // Update UI less frequently
+          if (mounted) {
+            await _updateVendorMarker();
+            _webSocketService!.updateVendorLocation(currentPos);
+
+            // Only update route every other update
+            if (DateTime.now().second % 20 == 0) {
+              await _createRouteToCustomer();
+            }
+          }
+
+          print('📍 Location update sent');
+        } catch (e) {
+          print('❌ Error updating location: $e');
+        }
+      }
+    });
+  }
+
+  Future<void> _updateVendorMarker() async {
+    if (userLocationManager == null || userPosition == null || locationIconData == null) return;
+
+    await userLocationManager!.deleteAll();
+
+    print('---------vendor updated on map-------');
+    mapbox.PointAnnotationOptions vendorOptions =
+    mapbox.PointAnnotationOptions(
+      geometry: mapbox.Point(
+        coordinates: mapbox.Position(
+          userPosition!.longitude,
+          userPosition!.latitude,
+        ),
+      ),
+      image: cartIconData!,
+      iconSize: 1,
+    );
+
+    await userLocationManager!.create(vendorOptions);
+  }
+
+  void _updateCustomerLocation(Position newLocation) async {
+    print('📍 Customer location updated: ${newLocation.latitude}, ${newLocation.longitude}');
+    customerLocation = newLocation;
+    await _displayCustomerOnMap();
   }
 
   // Method to convert coordinates to address using Mapbox Geocoding API
   Future<String?> _getAddressFromCoordinates(
-    double latitude,
-    double longitude,
-  ) async {
+      double latitude,
+      double longitude,
+      ) async {
     String ACCESS_TOKEN = const String.fromEnvironment("ACCESS_TOKEN");
     final url =
         'https://api.mapbox.com/geocoding/v5/mapbox.places/'
@@ -88,12 +512,12 @@ class _MapScreenState extends State<MapScreen> {
           // You can customize the address format as needed
           // This example uses the most complete place name
           final placeNames =
-              data['features']
-                  .map((feature) => feature['place_name'] as String)
-                  .toList();
+          data['features']
+              .map((feature) => feature['place_name'] as String)
+              .toList();
 
           String? _currentAddress =
-              placeNames.isNotEmpty ? placeNames.first : null;
+          placeNames.isNotEmpty ? placeNames.first : null;
           print('adressssss');
           print(_currentAddress);
           await _secureStorage.write(
@@ -112,11 +536,10 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   // Add this method to fetch directions
-  // In your _getDirections method, update the coordinate handling:
   Future<List<List<double>>> _getDirections(
-    CoordinatePair start,
-    CoordinatePair end,
-  ) async {
+      CoordinatePair start,
+      CoordinatePair end,
+      ) async {
     String ACCESS_TOKEN = const String.fromEnvironment("ACCESS_TOKEN");
     final url =
         'https://api.mapbox.com/directions/v5/mapbox/driving/'
@@ -131,11 +554,11 @@ class _MapScreenState extends State<MapScreen> {
 
         // Extract coordinates from the route
         final List<dynamic> coordinates =
-            data['routes'][0]['geometry']['coordinates'];
+        data['routes'][0]['geometry']['coordinates'];
         return coordinates
             .map<List<double>>(
               (coord) => [coord[0].toDouble(), coord[1].toDouble()],
-            )
+        )
             .toList();
       } else {
         print('Failed to get directions: ${response.statusCode}');
@@ -149,35 +572,28 @@ class _MapScreenState extends State<MapScreen> {
 
   Future<void> _loadMarkerImages() async {
     try {
-      // Load all marker images in parallel
-      final locationBytes = rootBundle.load('assets/images/Frame 784.png');
-      final cartBytes = rootBundle.load(
-        'assets/images/562f42a9-1836-4cf7-8132-2a97588a62fb-removebg-preview 2.png',
-      );
-      final warehouseBytes = rootBundle.load('assets/images/home8.png');
-
+      // Use compute to load images in background
       final results = await Future.wait([
-        locationBytes,
-        cartBytes,
-        warehouseBytes,
+        _loadImageInBackground('assets/images/Frame 784.png'),
+        _loadImageInBackground('assets/images/562f42a9-1836-4cf7-8132-2a97588a62fb-removebg-preview 2.png'),
+        _loadImageInBackground('assets/images/home8.png'),
+        _loadImageInBackground('assets/images/Frame 784.png'),
       ]);
 
-      locationIconData = results[0].buffer.asUint8List();
-      cartIconData = results[1].buffer.asUint8List();
-      warehouseIconData = results[2].buffer.asUint8List();
-
-      if (locationIconData == null ||
-          cartIconData == null ||
-          warehouseIconData == null) {
-        // throw Exception("Error: One or more marker images failed to load.");
-        print("Marker images are not loaded properly.");
-        return;
-      }
+      locationIconData = results[0];
+      cartIconData = results[1];
+      warehouseIconData = results[2];
+      customerIconData = results[3];
 
       print('Marker images loaded successfully');
     } catch (e) {
       print('Error loading marker images: $e');
     }
+  }
+
+  Future<Uint8List> _loadImageInBackground(String path) async {
+    final ByteData data = await rootBundle.load(path);
+    return data.buffer.asUint8List();
   }
 
   Future<void> _checkAndRequestLocationPermission() async {
@@ -187,7 +603,7 @@ class _MapScreenState extends State<MapScreen> {
       setState(() {
         hasLocationPermission =
             permission == LocationPermission.whileInUse ||
-            permission == LocationPermission.always;
+                permission == LocationPermission.always;
       });
     }
 
@@ -202,12 +618,17 @@ class _MapScreenState extends State<MapScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Use customer location as center if in delivery mode
+    final centerLat = isInDeliveryMode && customerLocation != null
+        ? customerLocation!.latitude
+        : widget.wareHousePosition?.latitude ?? 26.8500;
+    final centerLng = isInDeliveryMode && customerLocation != null
+        ? customerLocation!.longitude
+        : widget.wareHousePosition?.longitude ?? 80.949997;
+
     final mapbox.CameraOptions camera = mapbox.CameraOptions(
       center: mapbox.Point(
-        coordinates: mapbox.Position(
-          widget.wareHousePosition!.latitude,
-          widget.wareHousePosition!.longitude,
-        ),
+        coordinates: mapbox.Position(centerLng, centerLat),
       ),
       padding: mapbox.MbxEdgeInsets(
         top: widget.isEmbedded ? 80.0 : 40.0,
@@ -216,8 +637,8 @@ class _MapScreenState extends State<MapScreen> {
         right: 5.0,
       ),
       zoom: 14.0,
-      bearing: 30, // Will be set dynamically based on route
-      pitch: 45, // Will be set dynamically to match the Uber app style
+      bearing: 30,
+      pitch: 45,
     );
 
     final mapWidget = mapbox.MapWidget(
@@ -232,24 +653,83 @@ class _MapScreenState extends State<MapScreen> {
       builder: (context, constraints) {
         final mapContainer = SizedBox(
           height:
-              widget.containerHeight != double.infinity
-                  ? widget.containerHeight
-                  : constraints.maxHeight,
+          widget.containerHeight != double.infinity
+              ? widget.containerHeight
+              : constraints.maxHeight,
           width: constraints.maxWidth,
-          child: mapWidget,
+          child: Stack(
+            children: [
+              mapWidget,
+              // Add delivery info overlay if in delivery mode
+              if (isInDeliveryMode)
+                Positioned(
+                  top: 10,
+                  left: 10,
+                  right: 10,
+                  child: Container(
+                    padding: EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.1),
+                          blurRadius: 10,
+                          offset: Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Delivery in Progress',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.green,
+                          ),
+                        ),
+                        SizedBox(height: 8),
+                        Text(
+                          'Booking ID: ${currentBookingId ?? "N/A"}',
+                          style: TextStyle(fontSize: 14),
+                        ),
+                        if (_webSocketService != null)
+                          Text(
+                            'Status: ${_webSocketService!.isConnected ? "Connected" : "Connecting..."}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: _webSocketService!.isConnected
+                                  ? Colors.green
+                                  : Colors.orange,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
         );
 
         return widget.isEmbedded
             ? mapContainer
             : Scaffold(
-              appBar: AppBar(title: const Text('Map')),
-              body: mapContainer,
-              floatingActionButton: FloatingActionButton(
-                heroTag: 'mapScreenFab',
-                onPressed: _regenerateWarehouseAndRoute,
-                child: const Icon(Icons.refresh),
-              ),
-            );
+          appBar: AppBar(
+            title: Text(isInDeliveryMode ? 'Delivery Tracking' : 'Map'),
+            backgroundColor: isInDeliveryMode ? Colors.green : null,
+          ),
+          body: mapContainer,
+          floatingActionButton: FloatingActionButton(
+            heroTag: 'mapScreenFab',
+            onPressed: isInDeliveryMode
+                ? _refreshDeliveryRoute
+                : _regenerateWarehouseAndRoute,
+            child: const Icon(Icons.refresh),
+          ),
+        );
       },
     );
   }
@@ -260,11 +740,8 @@ class _MapScreenState extends State<MapScreen> {
     print('MAP CREATED SUCCESSFULLY');
     this.mapboxMap = mapboxMap;
 
-    // Ensure map is not null before interacting with it
-    if (mapboxMap == null) {
-      print("Error: Map is null after creation");
-      return;
-    }
+    // Defer heavy operations
+    await Future.delayed(Duration(milliseconds: 100));
 
     await mapboxMap.gestures.updateSettings(
       mapbox.GesturesSettings(
@@ -284,9 +761,12 @@ class _MapScreenState extends State<MapScreen> {
       });
     }
 
-    if (hasLocationPermission) {
-      _initializeLocationFeatures();
-    }
+    // Initialize features after a delay
+    Future.delayed(Duration(milliseconds: 500), () {
+      if (hasLocationPermission) {
+        _initializeLocationFeatures();
+      }
+    });
   }
 
   Future<void> _initializeLocationFeatures() async {
@@ -328,9 +808,15 @@ class _MapScreenState extends State<MapScreen> {
         });
       }
 
-      // Rest of the method remains the same...
+      // Initialize annotation managers
       await _initializeAnnotationManagers();
-      await _createWarehouseAndCircularRoute();
+
+      // Check if we're in delivery mode
+      if (isInDeliveryMode) {
+        await _initializeOrderTracking();
+      } else {
+        await _createWarehouseAndCircularRoute();
+      }
     } catch (e) {
       print("Error in location handling: $e");
       if (mounted) {
@@ -348,13 +834,13 @@ class _MapScreenState extends State<MapScreen> {
     try {
       // Create separate annotation managers for different elements
       userLocationManager =
-          await mapboxMap!.annotations.createPointAnnotationManager();
+      await mapboxMap!.annotations.createPointAnnotationManager();
       warehouseManager =
-          await mapboxMap!.annotations.createPointAnnotationManager();
+      await mapboxMap!.annotations.createPointAnnotationManager();
       cartAnnotationManager =
-          await mapboxMap!.annotations.createPointAnnotationManager();
+      await mapboxMap!.annotations.createPointAnnotationManager();
       routeLineManager =
-          await mapboxMap!.annotations.createPolylineAnnotationManager();
+      await mapboxMap!.annotations.createPolylineAnnotationManager();
 
       print('Annotation managers initialized successfully');
     } catch (e) {
@@ -362,174 +848,6 @@ class _MapScreenState extends State<MapScreen> {
     }
   }
 
-  // Future<void> _createWarehouseAndRoute() async {
-  //   if (mapboxMap == null ||
-  //       userPosition == null ||
-  //       userLocationManager == null ||
-  //       warehouseManager == null ||
-  //       cartAnnotationManager == null ||
-  //       routeLineManager == null ||
-  //       locationIconData == null ||
-  //       cartIconData == null ||
-  //       warehouseIconData == null) {
-  //     print("Cannot create warehouse and route - initialization incomplete");
-  //     return;
-  //   }
-
-  //   try {
-  //     // Clear existing annotations
-  //     await userLocationManager!.deleteAll();
-  //     await warehouseManager!.deleteAll();
-  //     await cartAnnotationManager!.deleteAll();
-  //     await routeLineManager!.deleteAll();
-
-  //     // Create user location annotation
-  //     mapbox.PointAnnotationOptions userLocationOptions =
-  //         mapbox.PointAnnotationOptions(
-  //           geometry: mapbox.Point(
-  //             coordinates: mapbox.Position(
-  //               userPosition!.longitude,
-  //               userPosition!.latitude,
-  //             ),
-  //           ),
-  //           image: locationIconData!,
-  //           iconSize: 1, // Make it smaller like in the Uber app
-  //         );
-  //     await userLocationManager!.create(userLocationOptions);
-
-  //     // Create warehouse at a sensible distance (1-3km away)
-  //     warehousePosition = CoordinatePair(
-  //       widget.wareHousePosition?.latitude ?? 26.8500,
-  //       widget.wareHousePosition?.longitude ?? 80.949997,
-  //     );
-
-  //     // Create warehouse annotation
-  //     mapbox.PointAnnotationOptions warehouseOptions =
-  //         mapbox.PointAnnotationOptions(
-  //           geometry: mapbox.Point(
-  //             coordinates: mapbox.Position(
-  //               warehousePosition!.longitude,
-  //               warehousePosition!.latitude,
-  //             ),
-  //           ),
-  //           image: warehouseIconData!,
-  //           iconSize: 0.7, // Bigger than carts but not too big
-  //         );
-  //     await warehouseManager!.create(warehouseOptions);
-
-  //     // Create cart annotations clustered near warehouse
-  //     List<mapbox.PointAnnotationOptions> cartAnnotations = [];
-
-  //     for (int i = 0; i < numberOfCarts; i++) {
-  //       // Generate position near warehouse (within ~50-100 meters)
-  //       final offset = _getRandomOffsetInMeters(50, 100);
-  //       final cartPosition = _getPositionWithOffset(
-  //         warehousePosition!.latitude,
-  //         warehousePosition!.longitude,
-  //         offset.first, // latitude offset
-  //         offset.second, // longitude offset
-  //       );
-
-  //       // Create cart annotation
-  //       mapbox.PointAnnotationOptions cartOptions =
-  //           mapbox.PointAnnotationOptions(
-  //             geometry: mapbox.Point(
-  //               coordinates: mapbox.Position(
-  //                 cartPosition.longitude,
-  //                 cartPosition.latitude,
-  //               ),
-  //             ),
-  //             image: cartIconData!,
-  //             iconSize: 0.5, // Make carts very small like in the Uber app
-  //           );
-
-  //       cartAnnotations.add(cartOptions);
-  //     }
-
-  //     await cartAnnotationManager!.createMulti(cartAnnotations);
-
-  //     // Create route line from warehouse to user
-  //     // Get route that follows roads
-  //     // In your _createWarehouseAndRoute method, update the route creation part:
-  //     List<List<double>> routeCoordinates = await _getDirections(
-  //       CoordinatePair(
-  //         warehousePosition!.latitude,
-  //         warehousePosition!.longitude,
-  //       ),
-  //       CoordinatePair(userPosition!.latitude, userPosition!.longitude),
-  //     );
-
-  //     if (routeCoordinates.isNotEmpty) {
-  //       // Convert route coordinates to a list of positions - note the order here
-  //       List<mapbox.Position> positions =
-  //           routeCoordinates
-  //               .map((coord) => mapbox.Position(coord[0], coord[1]))
-  //               .toList();
-
-  //       // Create route line
-  //       mapbox.PolylineAnnotationOptions routeOptions =
-  //           mapbox.PolylineAnnotationOptions(
-  //             geometry: mapbox.LineString(coordinates: positions),
-  //             lineColor: 0xFF000000, // Black line
-  //             lineWidth: 3.0,
-  //             lineOpacity: 0.7,
-  //           );
-
-  //       await routeLineManager!.create(routeOptions);
-  //     }
-
-  //     // Calculate bearing for the camera to point along the route direction
-  //     double bearing = _calculateBearing(
-  //       warehousePosition!.latitude,
-  //       warehousePosition!.longitude,
-  //       userPosition!.latitude,
-  //       userPosition!.longitude,
-  //     );
-
-  //     // Calculate center point of the route
-  //     double centerLat =
-  //         (warehousePosition!.latitude + userPosition!.latitude) / 2;
-  //     double centerLng =
-  //         (warehousePosition!.longitude + userPosition!.longitude) / 2;
-
-  //     // Calculate appropriate zoom level based on distance
-  //     double distance = _calculateDistanceInKm(
-  //       warehousePosition!.latitude,
-  //       warehousePosition!.longitude,
-  //       userPosition!.latitude,
-  //       userPosition!.longitude,
-  //     );
-
-  //     double zoom = 14.0;
-  //     if (distance < 1.0)
-  //       zoom = 14.5;
-  //     else if (distance < 2.0)
-  //       zoom = 14.0;
-  //     else if (distance < 3.0)
-  //       zoom = 13.5;
-  //     else if (distance < 5.0)
-  //       zoom = 13.0;
-  //     else
-  //       zoom = 12.0;
-
-  //     // Set camera to match the angle in the Uber app
-  //     await mapboxMap!.flyTo(
-  //       mapbox.CameraOptions(
-  //         center: mapbox.Point(
-  //           coordinates: mapbox.Position(centerLng, centerLat),
-  //         ),
-  //         zoom: zoom,
-  //         bearing: bearing,
-  //         pitch: 45.0, // Set pitch to match the Uber app's perspective view
-  //       ),
-  //       mapbox.MapAnimationOptions(duration: 2000),
-  //     );
-
-  //     print('Created warehouse, carts, and route successfully');
-  //   } catch (e) {
-  //     print("Error creating warehouse and route: $e");
-  //   }
-  // }
   Future<void> _createWarehouseAndCircularRoute() async {
     if (mapboxMap == null ||
         userPosition == null ||
@@ -553,16 +871,16 @@ class _MapScreenState extends State<MapScreen> {
 
       // Create user location annotation
       mapbox.PointAnnotationOptions userLocationOptions =
-          mapbox.PointAnnotationOptions(
-            geometry: mapbox.Point(
-              coordinates: mapbox.Position(
-                userPosition!.longitude,
-                userPosition!.latitude,
-              ),
-            ),
-            image: locationIconData!,
-            iconSize: 1, // Make it smaller like in the Uber app
-          );
+      mapbox.PointAnnotationOptions(
+        geometry: mapbox.Point(
+          coordinates: mapbox.Position(
+            userPosition!.longitude,
+            userPosition!.latitude,
+          ),
+        ),
+        image: locationIconData!,
+        iconSize: 1,
+      );
       await userLocationManager!.create(userLocationOptions);
 
       // Create warehouse at a sensible distance (1-3km away)
@@ -573,16 +891,16 @@ class _MapScreenState extends State<MapScreen> {
 
       // Create warehouse annotation
       mapbox.PointAnnotationOptions warehouseOptions =
-          mapbox.PointAnnotationOptions(
-            geometry: mapbox.Point(
-              coordinates: mapbox.Position(
-                warehousePosition!.longitude,
-                warehousePosition!.latitude,
-              ),
-            ),
-            image: warehouseIconData!,
-            iconSize: 0.7, // Bigger than carts but not too big
-          );
+      mapbox.PointAnnotationOptions(
+        geometry: mapbox.Point(
+          coordinates: mapbox.Position(
+            warehousePosition!.longitude,
+            warehousePosition!.latitude,
+          ),
+        ),
+        image: warehouseIconData!,
+        iconSize: 0.7,
+      );
       await warehouseManager!.create(warehouseOptions);
 
       // Create cart annotations clustered near warehouse
@@ -594,62 +912,29 @@ class _MapScreenState extends State<MapScreen> {
         final cartPosition = _getPositionWithOffset(
           warehousePosition!.latitude,
           warehousePosition!.longitude,
-          offset.first, // latitude offset
-          offset.second, // longitude offset
+          offset.first,
+          offset.second,
         );
 
         // Create cart annotation
         mapbox.PointAnnotationOptions cartOptions =
-            mapbox.PointAnnotationOptions(
-              geometry: mapbox.Point(
-                coordinates: mapbox.Position(
-                  cartPosition.longitude,
-                  cartPosition.latitude,
-                ),
-              ),
-              image: cartIconData!,
-              iconSize: 0.5, // Make carts very small like in the Uber app
-            );
+        mapbox.PointAnnotationOptions(
+          geometry: mapbox.Point(
+            coordinates: mapbox.Position(
+              cartPosition.longitude,
+              cartPosition.latitude,
+            ),
+          ),
+          image: cartIconData!,
+          iconSize: 0.5,
+        );
 
         cartAnnotations.add(cartOptions);
       }
 
       await cartAnnotationManager!.createMulti(cartAnnotations);
 
-      // // Draw shadow (larger, more transparent)
-      // final shadowCoords = _generateCircleCoordinates(
-      //   warehousePosition!.latitude,
-      //   warehousePosition!.longitude,
-      //   6.2, // Slightly larger radius for shadow
-      // );
-      // await routeLineManager!.create(
-      //   mapbox.PolylineAnnotationOptions(
-      //     geometry: mapbox.LineString(coordinates: shadowCoords),
-      //     lineColor: 0xFF87CEEB, // Use a color that stands out against the map
-      //     lineWidth: 7.0, // Wider than main circle
-      //     lineOpacity: 0.2, // More transparent
-      //   ),
-      // );
-
-      // // Draw a circular polyline (6km radius) around the warehouse
-      // final circleCoords = _generateCircleCoordinates(
-      //   warehousePosition!.latitude,
-      //   warehousePosition!.longitude,
-      //   6, // 6km radius
-      // );
-
-      // mapbox.PolylineAnnotationOptions circleOptions =
-      //     mapbox.PolylineAnnotationOptions(
-      //       geometry: mapbox.LineString(coordinates: circleCoords),
-      //       lineColor: // blue color
-      //           0xFF1976D2, // Use a color that stands out against the map
-
-      //       lineWidth: 3.0,
-      //       lineOpacity: 0.7,
-      //     );
-      // await routeLineManager!.create(circleOptions);
-
-      // Optionally, adjust camera to fit the circle
+      // Adjust camera to fit the warehouse
       await mapboxMap!.flyTo(
         mapbox.CameraOptions(
           center: mapbox.Point(
@@ -658,7 +943,7 @@ class _MapScreenState extends State<MapScreen> {
               warehousePosition!.latitude,
             ),
           ),
-          zoom: 15, // Adjust as needed to fit the circle
+          zoom: 15,
           bearing: 30,
           pitch: 45,
         ),
@@ -670,35 +955,10 @@ class _MapScreenState extends State<MapScreen> {
     }
   }
 
-  List<mapbox.Position> _generateCircleCoordinates(
-    double centerLat,
-    double centerLng,
-    double radiusKm, {
-    int points = 60,
-  }) {
-    const double earthRadius = 6371.0; // in km
-    final List<mapbox.Position> circleCoords = [];
-    final double lat = centerLat * math.pi / 180;
-    final double lng = centerLng * math.pi / 180;
-    final double d = radiusKm / earthRadius;
-
-    for (int i = 0; i <= points; i++) {
-      final double angle = 2 * math.pi * i / points;
-      final double latPoint = math.asin(
-        math.sin(lat) * math.cos(d) +
-            math.cos(lat) * math.sin(d) * math.cos(angle),
-      );
-      final double lngPoint =
-          lng +
-          math.atan2(
-            math.sin(angle) * math.sin(d) * math.cos(lat),
-            math.cos(d) - math.sin(lat) * math.sin(latPoint),
-          );
-      circleCoords.add(
-        mapbox.Position(lngPoint * 180 / math.pi, latPoint * 180 / math.pi),
-      );
+  void _refreshDeliveryRoute() async {
+    if (userPosition != null && customerLocation != null) {
+      await _createRouteToCustomer();
     }
-    return circleCoords;
   }
 
   // Helper method to regenerate warehouse and route
@@ -728,18 +988,18 @@ class _MapScreenState extends State<MapScreen> {
 
   // Helper method to get random location within a specific distance range
   CoordinatePair _getRandomLocationWithinDistance(
-    double lat,
-    double lng, {
-    required double minDistanceKm,
-    required double maxDistanceKm,
-  }) {
+      double lat,
+      double lng, {
+        required double minDistanceKm,
+        required double maxDistanceKm,
+      }) {
     // Earth's radius in kilometers
     final double earthRadius = 6371.0;
 
     // Generate a random distance in meters (within specified range)
     final double distance =
         minDistanceKm +
-        math.Random().nextDouble() * (maxDistanceKm - minDistanceKm);
+            math.Random().nextDouble() * (maxDistanceKm - minDistanceKm);
 
     // Generate a random angle in radians
     final double angle = math.Random().nextDouble() * 2 * math.pi;
@@ -759,10 +1019,10 @@ class _MapScreenState extends State<MapScreen> {
 
     final double newLngRad =
         lngRad +
-        math.atan2(
-          math.sin(angle) * math.sin(distRadians) * math.cos(latRad),
-          math.cos(distRadians) - math.sin(latRad) * math.sin(newLatRad),
-        );
+            math.atan2(
+              math.sin(angle) * math.sin(distRadians) * math.cos(latRad),
+              math.cos(distRadians) - math.sin(latRad) * math.sin(newLatRad),
+            );
 
     // Convert back to degrees
     final double newLat = newLatRad * 180 / math.pi;
@@ -773,12 +1033,12 @@ class _MapScreenState extends State<MapScreen> {
 
   // Helper method to get random offset in meters
   Pair<double, double> _getRandomOffsetInMeters(
-    double minOffsetMeters,
-    double maxOffsetMeters,
-  ) {
+      double minOffsetMeters,
+      double maxOffsetMeters,
+      ) {
     final double randomDistance =
         minOffsetMeters +
-        math.Random().nextDouble() * (maxOffsetMeters - minOffsetMeters);
+            math.Random().nextDouble() * (maxOffsetMeters - minOffsetMeters);
     final double randomAngle = math.Random().nextDouble() * 2 * math.pi;
 
     // Convert to lat/lng offsets (approximation)
@@ -787,18 +1047,18 @@ class _MapScreenState extends State<MapScreen> {
     final double latOffset = (randomDistance * math.cos(randomAngle)) / 111000;
     final double lngOffset =
         (randomDistance * math.sin(randomAngle)) /
-        (111000 * math.cos(math.pi * warehousePosition!.latitude / 180));
+            (111000 * math.cos(math.pi * warehousePosition!.latitude / 180));
 
     return Pair(latOffset, lngOffset);
   }
 
   // Helper method to get a position with an offset
   CoordinatePair _getPositionWithOffset(
-    double lat,
-    double lng,
-    double latOffset,
-    double lngOffset,
-  ) {
+      double lat,
+      double lng,
+      double latOffset,
+      double lngOffset,
+      ) {
     return CoordinatePair(lat + latOffset, lng + lngOffset);
   }
 
@@ -813,7 +1073,7 @@ class _MapScreenState extends State<MapScreen> {
     double y = math.sin(lon2 - lon1) * math.cos(lat2);
     double x =
         math.cos(lat1) * math.sin(lat2) -
-        math.sin(lat1) * math.cos(lat2) * math.cos(lon2 - lon1);
+            math.sin(lat1) * math.cos(lat2) * math.cos(lon2 - lon1);
 
     double bearing = math.atan2(y, x);
     bearing = bearing * 180 / math.pi; // Convert to degrees
@@ -824,11 +1084,11 @@ class _MapScreenState extends State<MapScreen> {
 
   // Calculate distance between two points (in km)
   double _calculateDistanceInKm(
-    double lat1,
-    double lon1,
-    double lat2,
-    double lon2,
-  ) {
+      double lat1,
+      double lon1,
+      double lat2,
+      double lon2,
+      ) {
     const double earthRadius = 6371; // Radius of the earth in km
 
     double latDistance = _degreesToRadians(lat2 - lat1);
@@ -836,10 +1096,10 @@ class _MapScreenState extends State<MapScreen> {
 
     double a =
         math.sin(latDistance / 2) * math.sin(latDistance / 2) +
-        math.cos(_degreesToRadians(lat1)) *
-            math.cos(_degreesToRadians(lat2)) *
-            math.sin(lonDistance / 2) *
-            math.sin(lonDistance / 2);
+            math.cos(_degreesToRadians(lat1)) *
+                math.cos(_degreesToRadians(lat2)) *
+                math.sin(lonDistance / 2) *
+                math.sin(lonDistance / 2);
 
     double c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
 
@@ -871,7 +1131,7 @@ class _MapScreenState extends State<MapScreen> {
     try {
       if (Platform.isAndroid || Platform.isIOS) {
         LocationPermission geolocatorPermission =
-            await Geolocator.requestPermission();
+        await Geolocator.requestPermission();
         print('GEOLOCATOR PERMISSION RESULT: $geolocatorPermission');
 
         if (geolocatorPermission == LocationPermission.denied) {
@@ -999,6 +1259,13 @@ class _MapScreenState extends State<MapScreen> {
         );
       },
     );
+  }
+
+  @override
+  void dispose() {
+    _locationUpdateTimer?.cancel();
+    _webSocketService?.dispose();
+    super.dispose();
   }
 }
 

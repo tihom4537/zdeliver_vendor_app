@@ -49,7 +49,7 @@ final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
 class VendorApiService {
   static Future<Vendor> fetchVendorDetails(String id) async {
     final response = await http.get(
-      Uri.parse('http://3.111.39.222/api/v1/fetch/basic-info?id=$id'),
+      Uri.parse('http://13.126.169.224/api/v1/fetch/basic-info?id=$id'),
     );
 
     if (response.statusCode == 200) {
@@ -789,7 +789,7 @@ class _ProfilePageState extends State<ProfilePage> {
                   ),
                 ),
                 SizedBox(height: 76),
-              ],
+              ], 
             ),
           ),
         ],

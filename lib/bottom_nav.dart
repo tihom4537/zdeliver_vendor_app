@@ -23,7 +23,7 @@ class CustomBottomNavigationBar extends StatelessWidget {
       'assets/images/cart_items.png',
       'assets/images/billing.png',
       'assets/images/billing.png',
-      'assets/images/order_history.png',
+      // 'assets/images/order_history.png',
       'assets/images/profile-user (3) 1.png',
     ];
 
@@ -32,7 +32,7 @@ class CustomBottomNavigationBar extends StatelessWidget {
       'Cart Items',
       'Billing',
       'Home',
-      'Order History',
+      // 'Order History',
       'Profile',
     ];
 
@@ -113,7 +113,7 @@ class MainScreenState extends State<MainScreen> {
           GroceryCartPage(),
           CheckoutPage44(),
           LocationPage(),
-          OrderHistoryPage2(),
+          // OrderHistoryPage2(),
           ProfilePage(),
         ],
       ),

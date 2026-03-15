@@ -45,7 +45,7 @@ class _OrderHistoryPage2State extends State<OrderHistoryPage2> {
 
     try {
       final response = await http.get(
-        Uri.parse('http://3.111.39.222/api/v1/request/vendor/1'),
+        Uri.parse('http://13.126.169.224/api/v1/request/vendor/1'),
         headers: {
           'Content-Type': 'application/json',
           // Add any required authorization headers here

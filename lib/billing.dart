@@ -28,7 +28,7 @@ class _CheckoutPage44State extends State<CheckoutPage44> {
   Future<void> fetchProducts() async {
     try {
       final response = await http.get(
-        Uri.parse('http://3.111.39.222/api/cart/vendor/1/items'),
+        Uri.parse('http://13.126.169.224/api/cart/vendor/1/items'),
         headers: {
           'Content-Type': 'application/json',
           // Add any other required headers

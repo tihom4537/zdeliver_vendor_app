@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'dart:convert';
 
 class PaymentPage2 extends StatefulWidget {
   final double itemsTotal;
@@ -26,6 +29,140 @@ class PaymentPage2 extends StatefulWidget {
 class _PaymentPage2State extends State<PaymentPage2> {
   bool isAcceptCashClicked = false;
   bool showBottomCard = false;
+  bool isLoading = true;
+
+  final storage = FlutterSecureStorage();
+
+  // Variables to store API response data
+  String customerId = '';
+  String customerName = 'Loading...';
+  String deliveryAddress = 'Loading...';
+
+  @override
+  void initState() {
+    super.initState();
+    fetchBookingDetails();
+  }
+
+  Future<void> createBilling() async {
+    try {
+
+      final bookingId = await storage.read(key: 'booking_id') ?? '';
+
+      final vendorId = await storage.read(key: 'vendorId') ?? '';
+
+      // Prepare the request body
+      final requestBody = {
+        'vendor_id': vendorId,
+        'user_id': customerId,
+        'booking_order_id': bookingId,
+        'items': widget.items, // Using the items passed to the widget
+        'total_price': widget.grandTotal,
+        'payment_method': 'cash'
+      };
+
+      final response = await http.post(
+        Uri.parse('http://10.0.2.2:8000/api/billing'), // Replace with your actual API URL
+        headers: {
+          'Content-Type': 'application/json',
+          // Add any authentication headers if needed
+          // 'Authorization': 'Bearer $token',
+        },
+        body: json.encode(requestBody),
+      );
+
+      if (response.statusCode == 201) {
+        final data = json.decode(response.body);
+        if (data['success'] == true) {
+          // Show success message
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Payment accepted successfully!'),
+              backgroundColor: Colors.green,
+            ),
+          );
+
+          // You can navigate to next screen or update UI here
+          // Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => NextPage()));
+        } else {
+          throw Exception(data['message'] ?? 'Failed to create billing');
+        }
+      } else {
+        final errorData = json.decode(response.body);
+        throw Exception(errorData['message'] ?? 'Failed to create billing');
+      }
+    } catch (error) {
+      print('Error creating billing: $error');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Error: ${error.toString()}'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+
+  Future<void> fetchBookingDetails() async {
+    try {
+      // Get booking_id from secure storage
+      final bookingId = await storage.read(key: 'booking_id') ?? '';
+
+      if (bookingId.isEmpty) {
+        setState(() {
+          customerName = 'No booking ID found';
+          deliveryAddress = 'No booking ID found';
+          isLoading = false;
+        });
+        return;
+      }
+
+      // Call the API
+      final response = await http.get(
+        Uri.parse('http://10.0.2.2:8000/api/v1/billing/bookings/$bookingId'), // Replace with your actual API URL
+        headers: {
+          'Content-Type': 'application/json',
+          // Add any authentication headers if needed
+          // 'Authorization': 'Bearer $token',
+        },
+      );
+
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        final bookings = data['bookings'];
+
+        if (bookings != null && bookings.isNotEmpty) {
+          final booking = bookings[0]; // Get first booking
+
+          setState(() {
+            customerId = booking['user_id']?.toString() ?? '';
+            deliveryAddress = booking['address']?.toString() ?? 'Address not available';
+            customerName = 'Customer ID: $customerId'; // You can modify this based on your needs
+            isLoading = false;
+          });
+        } else {
+          setState(() {
+            customerName = 'No booking found';
+            deliveryAddress = 'No booking found';
+            isLoading = false;
+          });
+        }
+      } else {
+        setState(() {
+          customerName = 'Error loading data';
+          deliveryAddress = 'Error loading data';
+          isLoading = false;
+        });
+      }
+    } catch (error) {
+      print('Error fetching booking details: $error');
+      setState(() {
+        customerName = 'Error: ${error.toString()}';
+        deliveryAddress = 'Error: ${error.toString()}';
+        isLoading = false;
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -64,7 +201,7 @@ class _PaymentPage2State extends State<PaymentPage2> {
                     ),
 
                     // Payment title
-                     Padding(
+                    Padding(
                       padding: EdgeInsets.only(left: 20.0, top: 0.0),
                       child: Text(
                         'Payment',
@@ -76,7 +213,7 @@ class _PaymentPage2State extends State<PaymentPage2> {
                     ),
 
                     // Subtitle
-                     Padding(
+                    Padding(
                       padding: EdgeInsets.only(left: 20.0, top: 2.0),
                       child: Text(
                         'wait for customer to make payment',
@@ -97,7 +234,7 @@ class _PaymentPage2State extends State<PaymentPage2> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           // Payment status
-                           Padding(
+                          Padding(
                             padding: EdgeInsets.all(16.0),
                             child: Text(
                               'Payment status : Incomplete',
@@ -114,11 +251,22 @@ class _PaymentPage2State extends State<PaymentPage2> {
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 24.0),
                             child: ElevatedButton(
-                              onPressed: () {
+                              onPressed: ()  async {
                                 setState(() {
                                   isAcceptCashClicked = !isAcceptCashClicked;
                                   showBottomCard = true;
                                 });
+
+                                if (customerId.isNotEmpty ) {
+                                  await createBilling();
+                                } else {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Customer data not loaded yet. Please wait.'),
+                                      backgroundColor: Colors.orange,
+                                    ),
+                                  );
+                                }
                               },
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: isAcceptCashClicked ? Color(0xFF328616): Colors.white,
@@ -156,9 +304,11 @@ class _PaymentPage2State extends State<PaymentPage2> {
                                   ),
                                 ),
                                 const SizedBox(height: 4),
-                                const Text(
-                                  'Kartik Gadade',
-                                  style: TextStyle(
+                                isLoading
+                                    ? const CircularProgressIndicator(strokeWidth: 2)
+                                    : Text(
+                                  customerName,
+                                  style: const TextStyle(
                                     fontSize: 17,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -174,9 +324,11 @@ class _PaymentPage2State extends State<PaymentPage2> {
                                   ),
                                 ),
                                 const SizedBox(height: 4),
-                                const Text(
-                                  'Kailash boys hostel NIT\nHamirpur,177005, anu , hamirpur',
-                                  style: TextStyle(
+                                isLoading
+                                    ? const CircularProgressIndicator(strokeWidth: 2)
+                                    : Text(
+                                  deliveryAddress,
+                                  style: const TextStyle(
                                     fontSize: 17,
                                     fontWeight: FontWeight.w600,
                                   ),

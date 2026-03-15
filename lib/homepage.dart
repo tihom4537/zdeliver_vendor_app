@@ -163,14 +163,14 @@ class _LocationPageState extends State<LocationPage>
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.center,
                             children: [
-                              Text(
-                                "Home is the new address",
-                                style: GoogleFonts.leagueSpartan(
-                                  color: Colors.black,
-                                  fontSize: 19,
-                                  fontWeight: FontWeight.w400,
-                                ),
-                              ),
+                              // Text(
+                              //   "Home is the new address",
+                              //   style: GoogleFonts.leagueSpartan(
+                              //     color: Colors.black,
+                              //     fontSize: 19,
+                              //     fontWeight: FontWeight.w400,
+                              //   ),
+                              // ),
                               const SizedBox(width: 5), // Add some spacing
                               Expanded(
                                 child: GestureDetector(

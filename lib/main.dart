@@ -10,9 +10,11 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:mrs_gorilla_vendor/api/firebase.dart';
 import 'package:mrs_gorilla_vendor/splash.dart';
+import 'bottom_nav.dart';
 import 'firebase_options.dart';
 
 import 'auth_page.dart';
+import 'splash.dart';
 
 // Global navigator key for use in notification navigation
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -64,9 +66,9 @@ void main() async {
       print('Foreground message data: ${payload}');
 
       final context = navigatorKey.currentContext;
-      if (context != null) {
-        NotificationService().showOrderOverlay(context, payload);
-      }
+      // if (context != null) {
+      //   NotificationService().showOrderOverlay(context, payload);
+      // }
     });
   });
 }
@@ -93,7 +95,11 @@ class MyApp extends StatelessWidget {
         // Make sure primary font family is also set to Roboto
         fontFamily: GoogleFonts.roboto().fontFamily,
       ),
-      home: SplashScreen(),
+       home: SplashScreen(),
+      // home:MainScreen(
+      //   initialIndex:
+      //   2, // Or any specific index you want
+      // ),
     );
   }
 }
